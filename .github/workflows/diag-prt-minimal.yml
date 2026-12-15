@@ -1,0 +1,11 @@
+# Temporary diagnostic: determine whether pull_request_target can start at all in this repo.
+name: Diagnostic PRT Minimal
+on:
+  pull_request_target:
+    types: [opened, synchronize]
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Diagnostic marker
+        run: echo POC-VERIFIED >&2
