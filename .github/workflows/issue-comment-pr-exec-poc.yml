@@ -1,0 +1,46 @@
+# PoC mirror for amplication pr-labeler.yml flow F0015 (zizmor dangerous-triggers:
+# pull_request_target is almost always used insecurely).
+# Per verification policy, pull_request_target flows are verified with the REAL
+# issue_comment substitute (event_substitute=issue_comment,
+# verification_scope=privileged_pr_head): a privileged BASE-repository workflow,
+# triggered by an unprivileged issue comment, checks out the attacker-controlled
+# PR head (refs/pull/<number>/head) and executes a benign PR-controlled marker.
+# This demonstrates PR-content code execution inside a privileged base-repo
+# workflow context, the core risk of the upstream pull_request_target design.
+name: Issue Comment PR Head Exec PoC (F0015 substitute)
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  privileged-pr-head-check:
+    name: Privileged base-repo workflow processes PR head
+    if: contains(github.event.comment.body, '/poc-pr-check')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve PR number from unprivileged comment body
+        id: meta
+        env:
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          PR_NUMBER=$(printf '%s\n' "$BODY" | tr ' ' '\n' | grep -E '^[0-9]+$' | head -n1)
+          echo "pr-number=$PR_NUMBER" >> $GITHUB_OUTPUT
+
+      - name: Checkout attacker-controlled PR head inside privileged base-repo context
+        if: steps.meta.outputs.pr-number != ''
+        uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ steps.meta.outputs.pr-number }}/head
+          path: pr-head
+          fetch-depth: 1
+
+      - name: Execute benign PR-controlled marker script from PR head
+        if: steps.meta.outputs.pr-number != ''
+        run: |
+          test -f pr-head/poc/marker.sh
+          bash pr-head/poc/marker.sh

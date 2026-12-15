@@ -1,0 +1,80 @@
+# PoC mirror of amplication pr-labeler.yml (snapshot 32b704d0b5f1, READ-ONLY upstream)
+# Flow F0016 (zizmor template-injection): ${{ needs.nx.outputs.affected-lib }} is
+# interpolated directly into the shell run block of a pull_request_target workflow.
+# The "nx" job below models the upstream nx.template.yml reusable workflow: it checks
+# out the PR merge ref and derives affected project names from PR-controlled
+# project.json files. An external attacker who controls project names (PR content)
+# controls the value injected into the triage job's shell script.
+# Harmless marker: echo POC-VERIFIED >&2  (no exploit details, no secrets used)
+name: PR Labeler Template Injection PoC (F0016)
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  nx:
+    name: Nx (PoC model of nx.template.yml)
+    runs-on: ubuntu-latest
+    outputs:
+      affected-lib: ${{ steps.configure-nx.outputs.affected-lib }}
+    steps:
+      - name: Checkout PR merge ref (attacker-controlled PR code, as upstream does)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: refs/pull/${{ github.event.number }}/merge
+          filter: blob:none
+
+      - name: Evaluate affected projects (project names come from PR-controlled project.json)
+        id: configure-nx
+        run: |
+          AFFECTED_LIB=$(find . -name project.json -not -path './.git/*' -print0 \
+            | xargs -0 -r jq -r '.name' \
+            | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          echo "affected-lib=$AFFECTED_LIB" >> $GITHUB_OUTPUT
+
+  triage:
+    name: Triage changes
+    needs: nx
+    if: ${{ (needs.nx.outputs.affected-lib != '[]' && needs.nx.outputs.affected-lib != '') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate label configuration
+        id: labeler-config
+        run: |
+          LABELER_CONFIG=labeler.yml
+          # Function to generate the YAML block for an project
+          generate_yaml_block() {
+            project="$1"
+            prefix="$2"
+            color="#CDD3DE"
+
+            if [[ $project == 'data-service-generator' ]]; then
+              color='#B60205'
+            elif [[ $prefix == 'app' ]]; then
+              color='#5319E7'
+            fi
+
+            cat <<EOF
+          ${prefix}:${project}:
+            pattern:
+              - '**'
+            color: '${color}'
+          EOF
+          }
+
+          LIBS=($(echo '${{ needs.nx.outputs.affected-lib }}' | jq -r '.[]'))
+          # run the loop only if LIBS is not empty
+          if [ -n "$LIBS" ]; then
+            for entry in "${LIBS[@]}"; do
+              generate_yaml_block "$entry" "lib" >> ${LABELER_CONFIG}
+            done
+          fi
+
+          echo "config-file=${LABELER_CONFIG}" >> $GITHUB_OUTPUT
+          cat ${LABELER_CONFIG}
