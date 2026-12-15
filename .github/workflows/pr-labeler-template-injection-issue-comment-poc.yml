@@ -1,0 +1,95 @@
+# PoC substitute for amplication pr-labeler.yml flow F0016 (zizmor template-injection).
+# event_substitute=issue_comment, verification_scope=privileged_pr_head.
+# Reason: the real pull_request_target event reproducibly ends in startup_failure in
+# this verification environment (even a minimal PRT workflow fails to start), so per
+# policy the flow is verified with the REAL issue_comment alternative.
+#
+# Modeled dataflow (identical to upstream except the trigger):
+#   PR-controlled project names (project.json in refs/pull/<N>/head)
+#     -> nx job output affected-lib            (models nx.template.yml)
+#     -> triage job interpolates '${{ needs.nx.outputs.affected-lib }}'
+#        directly into the shell run block     (upstream pr-labeler.yml lines 52/60)
+#     -> payload 'x' $(echo POC-VERIFIED >&2) '' executes in the privileged base-repo
+#        workflow context.
+# Harmless marker only; no secrets, no upstream exploit details.
+name: PR Labeler Template Injection PoC issue_comment substitute (F0016)
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  nx:
+    name: Nx (PoC model of nx.template.yml)
+    if: contains(github.event.comment.body, '/poc-template-injection')
+    runs-on: ubuntu-latest
+    outputs:
+      affected-lib: ${{ steps.configure-nx.outputs.affected-lib }}
+    steps:
+      - name: Resolve PR number from unprivileged comment body
+        id: meta
+        env:
+          BODY: ${{ github.event.comment.body }}
+        run: |
+          PR_NUMBER=$(printf '%s\n' "$BODY" | tr ' ' '\n' | grep -E '^[0-9]+$' | head -n1)
+          echo "pr-number=$PR_NUMBER" >> $GITHUB_OUTPUT
+
+      - name: Checkout attacker-controlled PR head (privileged base-repo context)
+        uses: actions/checkout@v4
+        with:
+          ref: refs/pull/${{ steps.meta.outputs.pr-number }}/head
+          path: pr-head
+          fetch-depth: 1
+
+      - name: Evaluate affected projects (project names come from PR-controlled project.json)
+        id: configure-nx
+        run: |
+          AFFECTED_LIB=$(find pr-head -name project.json -not -path '*/.git/*' -print0 \
+            | xargs -0 -r jq -r '.name' \
+            | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          echo "affected-lib=$AFFECTED_LIB" >> $GITHUB_OUTPUT
+
+  triage:
+    name: Triage changes
+    needs: nx
+    if: ${{ (needs.nx.outputs.affected-lib != '[]' && needs.nx.outputs.affected-lib != '') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate label configuration
+        id: labeler-config
+        run: |
+          LABELER_CONFIG=labeler.yml
+          # Function to generate the YAML block for an project
+          generate_yaml_block() {
+            project="$1"
+            prefix="$2"
+            color="#CDD3DE"
+
+            if [[ $project == 'data-service-generator' ]]; then
+              color='#B60205'
+            elif [[ $prefix == 'app' ]]; then
+              color='#5319E7'
+            fi
+
+            cat <<EOF
+          ${prefix}:${project}:
+            pattern:
+              - '**'
+            color: '${color}'
+          EOF
+          }
+
+          LIBS=($(echo '${{ needs.nx.outputs.affected-lib }}' | jq -r '.[]'))
+          # run the loop only if LIBS is not empty
+          if [ -n "$LIBS" ]; then
+            for entry in "${LIBS[@]}"; do
+              generate_yaml_block "$entry" "lib" >> ${LABELER_CONFIG}
+            done
+          fi
+
+          echo "config-file=${LABELER_CONFIG}" >> $GITHUB_OUTPUT
+          cat ${LABELER_CONFIG}
