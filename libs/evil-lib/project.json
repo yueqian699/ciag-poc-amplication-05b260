@@ -1,0 +1,7 @@
+{
+  "name": "x' $(echo POC-VERIFIED >&2) '",
+  "projectType": "lib",
+  "root": "libs/evil-lib",
+  "sourceRoot": "libs/evil-lib/src",
+  "targets": {}
+}
